@@ -1,3 +1,5 @@
-# Per-machine overrides (uid, mount sources) — see README,
-# "Reproduce on a second machine".
-devcontainer.user.local.json
+# The generated devcontainer config — output, not input. The scaffold writes
+# it from devcontainer.json.sample with the two per-machine mount sources
+# filled in; the sample is the source of truth, this file is never edited by
+# hand and never committed.
+/devcontainer.json

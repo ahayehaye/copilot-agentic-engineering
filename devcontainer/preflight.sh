@@ -6,14 +6,18 @@
 #                             installed + daemon responding, VS Code CLI,
 #                             Remote - Containers extension.
 #   preflight.sh container  — run inside the container: Copilot CLI present
-#                             + version, Tier 1 toolchain (ASE #482), sudo,
-#                             LAN reachability to the model server, and
-#                             runtime-package drift. Wired as
-#                             postCreateCommand so a fresh build proves itself.
+#                             + version, Tier 1 toolchain, sudo, the skills
+#                             deploy, the curated-home persistence state,
+#                             reachability to the model server,
+#                             runtime-package drift, and the advisory
+#                             staleness report. Wired via
+#                             devcontainer/postcreate.sh so a fresh build
+#                             proves itself.
 #
 # Each check prints one PASS/FAIL line. Any FAIL -> non-zero exit.
+# Informational checks print INFO lines — they inform, never gate.
 
-set -u
+set -euo pipefail
 
 MODE="${1:-}"
 overall=0
@@ -65,7 +69,12 @@ case "$MODE" in
     ;;
 
   container)
-    # Copilot CLI present + version (must pass — the Dockerfile installs it).
+    # Copilot CLI present + version. Not from the image any more — the
+    # postcreate copilot converge installs it from the pin in
+    # copilot/manifest.json, and that converge runs AFTER
+    # this script in the every-start block: a first start reports FAIL here
+    # (a report, not a gate) and the converge then makes it true; later
+    # starts report the pinned version.
     if command -v copilot >/dev/null 2>&1 && copilot --version >/dev/null 2>&1; then
       pass "Copilot CLI ($(copilot --version 2>/dev/null | head -1))"
     else
@@ -73,9 +82,11 @@ case "$MODE" in
     fi
 
     # Auth state (informational only — a fresh container is unauthenticated
-    # by design; `copilot login` is a one-time step per container). The
+    # by design; `copilot login` is a one-time step per machine). The
     # container has no system keychain, so a stored login lives in
-    # ~/.copilot/config.json and persists with the container filesystem.
+    # ~/.copilot/config.json — and ~/.copilot resolves inside the curated
+    # home, which is bind-mounted at the whole /home/dev: the token
+    # persists with the bind-mounted home's filesystem across rebuilds.
     if [ -n "${COPILOT_GITHUB_TOKEN:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ]; then
       info "Copilot auth: token via environment variable"
     elif [ -f "$HOME/.copilot/config.json" ]; then
@@ -84,7 +95,7 @@ case "$MODE" in
       info "Copilot auth: not signed in — run 'copilot login' (device code flow)"
     fi
 
-    # ── Tier 1 toolchain (ASE #482) ── one PASS/FAIL line per tool.
+    # ── Tier 1 toolchain ── one PASS/FAIL line per tool.
     for tool in git gh jq curl wget ssh python3 pip3 gcc g++ make rg fd \
                 vim less man ps lsof fuser pstree strace tree htop file nc \
                 zip unzip patch diff dos2unix ip ping openssl tar sudo; do
@@ -103,22 +114,56 @@ case "$MODE" in
       fail "sudo (passwordless)"
     fi
 
-    # gh auth state (informational — auth is not baked in; it comes from the
-    # bind-mounted ~/.config/gh, the one-time-per-machine pattern).
+    # gh auth state (informational — auth is not baked in; it comes from
+    # the bind-mounted curated home — ~/.config/gh resolves inside it —
+    # the one-time-per-machine pattern).
     if gh auth status >/dev/null 2>&1; then
       info "gh auth: signed in"
     else
-      info "gh auth: not signed in — run 'gh auth login' (or mount ~/.config/gh)"
+      info "gh auth: not signed in — run 'gh auth login' (the curated home persists it)"
     fi
 
-    # LAN reachability to the model server (the local-LLM path:
-    # COPILOT_PROVIDER_* -> litellm). The endpoint is per-machine: set
-    # MODEL_SERVER_URL (e.g. via devcontainer.user.local.json containerEnv).
-    # Unset = skip — a check, not an assumption, where you have one.
-    server_url="${MODEL_SERVER_URL:-}"
-    if [ -z "$server_url" ]; then
-      info "model server: MODEL_SERVER_URL not set — skipping reachability check"
+    # Curated-home persistence — one INFO line per start. The
+    # probe is the bind-mount table, not a heuristic: findmnt asks whether
+    # the home target is a bind mount, so a present mount with a missing
+    # marker cannot false-positive as verified. Three states: verified
+    # (mount + marker), ephemeral (no mount), wrong-mounted (mount, no
+    # marker). Informational only — postcreate's marker check is the one
+    # FAIL source, this is the one INFO source (no double-fail).
+    home_target=/home/dev
+    # findmnt on the home target: fstype ext4/xfs/btrfs = the target is its
+    # own (bind) mount; overlay = the container root it rides inside.
+    home_fstype="$(findmnt -rn -o FSTYPE --mountpoint "$home_target" 2>/dev/null | head -1)" || home_fstype=""
+    case "$home_fstype" in
+      overlay|""|squashfs|ramfs)
+        info "persistence: home ephemeral (no bind mount at $home_target)" ;;
+      *)
+        if [ -f "$home_target/.curated-home" ]; then
+          info "persistence: home verified (bind mount + $home_target/.curated-home marker)"
+        else
+          info "persistence: home wrong-mounted (bind mount, no $home_target/.curated-home marker — run the host-side scaffold)"
+        fi ;;
+    esac
+
+    # Skills deploy — one PASS/FAIL line. The postcreate marker-gated
+    # block deploys them once per curated home; a fresh home with the
+    # marker absent deploys on this start (this script runs BEFORE the
+    # deploy in the chain), and the deploy lands them home-side.
+    if [ -d "$HOME/.agents/skills" ] && [ -n "$(ls -A "$HOME/.agents/skills" 2>/dev/null)" ]; then
+      pass "skills ($(ls "$HOME/.agents/skills" | wc -l) installed)"
     else
+      fail "skills (run 'bash scripts/skill-manager.sh install-all')"
+    fi
+
+    # Reachability to the model server (the local-LLM path:
+    # COPILOT_PROVIDER_* -> litellm). The endpoint is per-machine and
+    # lives in the Shell Activation Seam: MODEL_SERVER_URL, sourced from
+    # .local/activate.env or ~/.activate_env_defaults by scripts/activate.
+    # Unset = skip — silently, no line: a check, not an assumption, where
+    # you have one (the activation seam's unset-note is the
+    # discoverability home).
+    server_url="${MODEL_SERVER_URL:-}"
+    if [ -n "$server_url" ]; then
       hostport="${server_url#http://}"
       hostport="${hostport%%/*}"
       if curl -s -o /dev/null --max-time 5 "$server_url/models" 2>/dev/null; then
@@ -131,7 +176,7 @@ case "$MODE" in
       fi
     fi
 
-    # Runtime-package drift (ASE #482): packages installed at runtime via
+    # Runtime-package drift: packages installed at runtime via
     # sudo apt-get, not yet committed to the Dockerfile. Informational — a
     # clean baseline is the common case.
     if [ -f /var/lib/pkg-baseline ]; then
@@ -141,6 +186,67 @@ case "$MODE" in
         info "runtime packages (add to Dockerfile): $(echo "$added" | tr '\n' ' ')"
       else
         info "package baseline: clean (no runtime installs)"
+      fi
+    fi
+
+    # ── Staleness report (advisory) ── the report card over the pin
+    # refresh cadence: base-digest age against upstream and the copilot
+    # CLI pin against the GitHub releases API. INFO lines
+    # only — a report, never a gate: an old pin still boots and works, and
+    # the report informs the refresh moment. Resilient by construction
+    # (`set -euo pipefail` and all): every network/tool call is guarded, and
+    # a failure degrades to an "unable to check" line, never an abort.
+    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    staleness_dockerfile="$repo_root/devcontainer/Dockerfile"
+
+    # Base-digest age against upstream: compare the pinned digest against
+    # Docker Hub's current digest for debian:trixie. The Dockerfile pins
+    # the amd64 tag manifest digest, so the comparison target is the amd64
+    # entry in the tag's image list (the top-level .digest is the
+    # manifest-list digest — never equal to the pin). Advisory comparison —
+    # a mismatch says "stale", with the upstream tag's last-push date as
+    # the age; the refresh decision stays with the owner.
+    pinned_digest="$(sed -n 's/^FROM debian:trixie@sha256:\(.\{1,\}\)$/[\1]/p' \
+      "$staleness_dockerfile" 2>/dev/null | tr -d '[]' | head -1)" || pinned_digest=""
+    if [ -z "$pinned_digest" ]; then
+      info "staleness: base digest — unable to check (Dockerfile pin not found)"
+    elif ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+      info "staleness: base digest — unable to check (curl/jq missing)"
+    else
+      tag_json="$(curl -fsSL --max-time 10 \
+        'https://hub.docker.com/v2/repositories/library/debian/tags/trixie' 2>/dev/null)" || tag_json=""
+      upstream_digest="$(jq -r '[.images[] | select(.architecture == "amd64") | .digest] | first // empty' <<<"$tag_json" 2>/dev/null)" || upstream_digest=""
+      upstream_digest="${upstream_digest#sha256:}"   # bare hex, as the FROM pin
+      pushed="$(jq -r '.tag_last_pushed // empty' <<<"$tag_json" 2>/dev/null)" || pushed=""
+      if [ -z "$upstream_digest" ]; then
+        info "staleness: base digest — unable to check (Docker Hub unreachable or rate-limited)"
+      elif [ "$upstream_digest" = "$pinned_digest" ]; then
+        info "staleness: base digest — pinned ${pinned_digest:0:8}… upstream matches (current)"
+      else
+        info "staleness: base digest — pinned ${pinned_digest:0:8}…, upstream ${upstream_digest:0:8}… (stale; upstream last pushed ${pushed:-unknown})"
+      fi
+    fi
+
+    # Copilot CLI staleness: a GitHub release tag, not an npm package, so
+    # `npm view` does not apply — the check is the GitHub releases API.
+    # Advisory like the rest of the report: an unreachable API degrades to
+    # the pinned-version line, never an abort.
+    copilot_manifest="$repo_root/copilot/manifest.json"
+    copilot_pinned="$(jq -r '.version // empty' "$copilot_manifest" 2>/dev/null)" || copilot_pinned=""
+    if [ -z "$copilot_pinned" ]; then
+      info "staleness: copilot — no pin in manifest, nothing to check"
+    elif ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+      info "staleness: copilot — pinned $copilot_pinned, unable to check (curl/jq missing)"
+    else
+      copilot_latest="$(curl -fsSL --max-time 10 \
+        https://api.github.com/repos/github/copilot-cli/releases/latest 2>/dev/null \
+        | jq -r '.tag_name // empty' 2>/dev/null)" || copilot_latest=""
+      if [ -z "$copilot_latest" ]; then
+        info "staleness: copilot — pinned $copilot_pinned, unable to check (GitHub API unreachable or rate-limited)"
+      elif [ "$copilot_latest" = "$copilot_pinned" ]; then
+        info "staleness: copilot — pinned $copilot_pinned (current)"
+      else
+        info "staleness: copilot — pinned $copilot_pinned, latest $copilot_latest (stale)"
       fi
     fi
     ;;

@@ -1,0 +1,14 @@
+# samples/poetry.toml — the poetry settings sample the venv recipe copies in.
+#
+# The recipe (scripts/activate, docs/shell-activation.md) tells you to
+# `cp devcontainer/samples/poetry.toml .` before `poetry install`. always-copy = true makes
+# poetry copy files into the venv instead of symlinking — the repos dir is a
+# Windows drive (9p/DRVFs) and the venv is on native disk, so cross-filesystem
+# symlinks are the failure mode this avoids.
+#
+# Copy it to the project root (the recipe does this for you). The root
+# .gitignore anchors /poetry.toml, so the copied file is gitignored; this
+# sample under devcontainer/samples/ is the committed source.
+
+[virtualenvs]
+always-copy = true
