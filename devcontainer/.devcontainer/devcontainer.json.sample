@@ -1,0 +1,21 @@
+{
+  "name": "copilot-devcontainer",
+  "containerName": "cae-dev",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "args": { "DEV_UID": "1000", "DEV_GID": "1000", "TZ": "America/New_York" }
+  },
+  "containerUser": "dev",
+  "containerEnv": { "TZ": "America/New_York" },
+  "workspaceFolder": "/workspaces/vscode/copilot-agentic-engineering",
+  "mounts": [
+    "source=__WORKSPACE_MOUNT_SOURCE__,target=/workspaces/vscode,type=bind",
+    "source=__HOME_MOUNT_SOURCE__,target=/home/dev,type=bind"
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": ["github.copilot"]
+    }
+  },
+  "postCreateCommand": "bash devcontainer/postcreate.sh"
+}

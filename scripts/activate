@@ -1,0 +1,130 @@
+# scripts/activate — the central machinery (sourced, never executed)
+#
+# The central copy of the Shell Activation Seam's machinery: the shell
+# environment that makes a repo's terminal know things — the venv resolves
+# from a declared value, the prompt shows project and branch on two lines,
+# tab completion loads, history is per-project, and the site-wide defaults
+# layer applies whatever the machine set.
+#
+# Sourced, never executed: no shebang contract, no exit-code contract, no
+# CLI. Every behavior is a side effect on the shell that sourced it. The
+# entry point is the per-repo .local/activate.env (the values file), which
+# sources this machinery through the load-bearing hook; the values file is
+# the user's, and this machinery is replaceable without touching it.
+#
+# It works in the devcontainer, WSL, bare Linux, and Git Bash alike — hence
+# the scripts-directory home with no extension ("no extension means it's a
+# script"), not a devcontainer-prefixed name. Three environment layers, by
+# precedence: project values, then site-wide, then this file's defaults. The
+# sourcing order differs — the values file sets the project values, this
+# machinery sources the site-wide layer at its top, and the soft checks run
+# last. The convention doc is docs/shell-activation.md.
+#
+# This is the stable artifact: the shim is a thin .local/activate that
+# sources this copy (resolving through the values file's AGENTIC_PROJECT_DIR
+# value); an isolated developer with no access to the source repo copies the
+# baseline pair from devcontainer/samples/ instead.
+
+# --- site-wide defaults layer -------------------------------------------------
+# The machinery carries the single guarded source line, so every repo gets
+# the layer without carrying its own. The file uses the set-if-unset idiom
+# (`: "${VAR:=value}"`), not plain export — a plain export destroys the
+# project's value even though this layer sources last. The idiom is the
+# discipline that replaces mechanism. Absent file: skipped silently.
+if [ -f "$HOME/.activate_env_defaults" ]; then
+  # shellcheck disable=SC1090
+  source "$HOME/.activate_env_defaults"
+fi
+
+# --- validate settings -------------------------------------------------------
+if [ -z "${PROJECTS:-}" ]; then
+  echo "PROJECTS is not set! Check .local/activate.env"
+  return 1 2>/dev/null || exit 1
+fi
+if [ -z "${PROJECT:-}" ]; then
+  echo "PROJECT is not set! Check .local/activate.env"
+  return 1 2>/dev/null || exit 1
+fi
+export PROJECT_DIR="${PROJECTS}/${PROJECT}"
+
+# --- cd to the project -------------------------------------------------------
+if [ ! -d "$PROJECT_DIR" ]; then
+  echo "PROJECT_DIR not found: $PROJECT_DIR"
+  return 1 2>/dev/null || exit 1
+fi
+cd "$PROJECT_DIR" || return 1 2>/dev/null || exit 1
+
+# --- activate the venv (VENV_DIR from activate.env) --------------------------
+# The machinery validates and sources — it does NOT create (convenience-not-
+# requirement). VENV_DIR is a value in activate.env (the user's file):
+# relative values resolve against PROJECT_DIR (the project root), absolute
+# values are used as-is. Three states:
+#   unset         → note, venv logic skipped (disabled, not broken)
+#   set + present → source it (silent happy path)
+#   set + missing → warning + the exact one-time creation recipe
+if [ -z "${VENV_DIR:-}" ]; then
+  echo "note: VENV_DIR not set in .local/activate.env — no venv activated"
+else
+  case "$VENV_DIR" in
+    /*) VENV_PATH="$VENV_DIR" ;;
+    *)  VENV_PATH="${PROJECT_DIR}/${VENV_DIR}" ;;
+  esac
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) VENV_ACTIVATE="$VENV_PATH/Scripts/activate" ;;
+    *)                    VENV_ACTIVATE="$VENV_PATH/bin/activate" ;;
+  esac
+  if [ -f "$VENV_ACTIVATE" ]; then
+    # shellcheck disable=SC1090
+    source "$VENV_ACTIVATE"
+  else
+    echo "warning: no venv detected at $VENV_PATH"
+    echo "create it once with (from the project root — poetry must run with"
+    echo "the venv sourced, or it installs into a managed cache venv):"
+    case "$(uname -s 2>/dev/null)" in
+      MINGW*|MSYS*|CYGWIN*)
+        echo "  python -m venv \"$VENV_PATH\" && \"$VENV_PATH/Scripts/python\" -m pip install poetry && . \"$VENV_PATH/Scripts/activate\" && cp devcontainer/samples/poetry.toml . && poetry install"
+        ;;
+      *)
+        echo "  python3 -m venv \"$VENV_PATH\" && \"$VENV_PATH/bin/pip\" install poetry && . \"$VENV_PATH/bin/activate\" && cp devcontainer/samples/poetry.toml . && poetry install"
+        ;;
+    esac
+  fi
+fi
+
+# --- bash environment settings ----------------------------------------------
+test -f ~/.bash_profile && source ~/.bash_profile
+export HISTFILE="${PROJECT_DIR}/.local/bash_history"
+export PROMPT_COMMAND="history -a"
+history -r 2>/dev/null
+
+# bash-completion: installed in the devcontainer but NOT auto-loaded —
+# /etc/bash.bashrc ships it commented out and there is no /etc/profile.d hook,
+# so git-branch / filesystem tab completion is dead by default. Source it here
+# so every repo gets it. No-op where absent (e.g. Windows Git Bash).
+if [ -f /usr/share/bash-completion/bash_completion ]; then
+  # shellcheck disable=SC1091
+  source /usr/share/bash-completion/bash_completion
+fi
+
+# --- finalize shell ----------------------------------------------------------
+# PS1: project name + current git branch. The branch is computed at
+# prompt-draw time (the escaped $() runs on every prompt), so checkouts and
+# repo switches show up without re-sourcing. Empty outside a repo or on a
+# detached HEAD. On 9p-mounted repos this adds a cheap git call per prompt —
+# slowness there is the environment (native-disk fast at work).
+__ps1_git_branch() {
+  local b
+  b=$(git branch --show-current 2>/dev/null) || return 0
+  [ -n "$b" ] && printf "(%s)" "$b"
+}
+export PS1="$PROJECT \$(__ps1_git_branch)
+$PS1"
+
+# --- soft checks (run last, after all three layers) --------------------------
+# Advisory, one line each — a value set at any layer suppresses the note.
+if [ -z "${MODEL_SERVER_URL:-}" ]; then
+  echo "note: MODEL_SERVER_URL not set — set it in .local/activate.env or in ~/.activate_env_defaults"
+fi
+if [ -z "${AGENTIC_PROJECT_DIR:-}" ]; then
+  echo "note: AGENTIC_PROJECT_DIR not set — the shim resolves the central machinery through it; set it in .local/activate.env on this machine"
+fi

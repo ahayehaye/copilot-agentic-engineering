@@ -17,9 +17,11 @@ When doing potentially risky or dangerous actions with the shell, always consult
 ## Credentials (hard rule)
 
 **Never commit credentials.** API keys, tokens, and passwords live in
-per-install, gitignored files or environment variables, never in committed
-templates, configs, or code. A committed file may name *where* a secret
-lives (a `.example` with a placeholder value) but never the value itself.
+per-install, gitignored files (e.g. `<tool>/config-local.json` — see its
+gitignored `config-local.json.example` sibling) or environment variables,
+never in committed templates, configs, or code. A committed file may name
+*where* a secret lives (a `.example` with a placeholder value) but never the
+value itself.
 
 Enforcement: `bash scripts/check-secrets.sh` scans staged changes for
 credential patterns (token prefixes, key/value pairs with real-looking

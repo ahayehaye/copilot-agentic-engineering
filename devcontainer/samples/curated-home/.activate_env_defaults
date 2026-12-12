@@ -1,0 +1,12 @@
+# seeded into the curated home by the scaffold — edit in place
+#
+# The site-wide defaults layer of the Shell Activation Seam
+# (docs/shell-activation.md). The machinery (scripts/activate) sources this
+# file at its top; it sets the machine's values that apply to EVERY repo.
+#
+# Use the set-if-unset idiom — `: "${VAR:=value}"` — not plain export: this
+# layer sources last, and a plain export destroys the project's own value.
+#
+# Example (add real pairs here, uncommented, on this machine only):
+#   : "${MODEL_SERVER_URL:=https://<your-model-endpoint>}"
+#   : "${MODEL_API_KEY:=<your-key>}"
